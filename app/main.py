@@ -1,7 +1,8 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from app.pdf_processor import extract_pdf_text
 import pymupdf
 from app.chunking import chunk_pages
+from app.database import init_db, save_document
 
 app = FastAPI(
     title = "Evidence AI",
@@ -9,12 +10,20 @@ app = FastAPI(
     version = "0.1.0"
 )
 
+
+def get_db_path():
+    return None
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
 @app.post("/documents/upload")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(
+    file: UploadFile = File(...),
+    db_path = Depends(get_db_path)
+):
 
     if file.content_type != "application/pdf":
         raise HTTPException(
@@ -47,8 +56,11 @@ async def upload_document(file: UploadFile = File(...)):
         )
 
     chunks = chunk_pages(pages, file.filename)
+    init_db(db_path)
+    document_id = save_document(file.filename, pages, chunks, db_path)
 
     return {
+        "document_id": document_id,
         "filename": file.filename,
         "size_bytes": len(contents),
         "total_pages": len(pages),
