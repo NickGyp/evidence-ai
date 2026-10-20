@@ -52,6 +52,6 @@ async def upload_document(file: UploadFile = File(...)):
         "filename": file.filename,
         "size_bytes": len(contents),
         "total_pages": len(pages),
-        "first_page_overview": pages[0]["text"][:300] if pages else "",
+        "first_page_preview": pages[0]["text"][:300] if pages else "",
         "total_chunks": len(chunks)
     }
