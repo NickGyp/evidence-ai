@@ -17,10 +17,13 @@ The goal is to enable users to upload documents, ask questions in natural langua
 - Persistent document and chunk storage using SQLite
 - Document retrieval by unique ID
 - Automated API tests using pytest and isolated test databases
+- Experimental sentence-aware chunking with configurable overlap
+- Multilingual text embeddings using Sentence Transformers
+- Initial Greek-English semantic similarity experiments
 
 ## Planned Features
 
-- Multilingual text embeddings
+- Embedding generation and persistence for stored document chunks
 - Semantic search and vector retrieval
 - LLM-powered question answering
 - Source citations and retrieval evaluation
@@ -29,7 +32,7 @@ The goal is to enable users to upload documents, ask questions in natural langua
 
 ## Tech Stack
 
-Python, FastAPI, SQLite, PyMuPDF, pytest, HTTPX.
+Python, FastAPI, SQLite, PyMuPDF, pytest, HTTPX, Sentence Transformers, PyTorch.
 
 Additional technologies will be introduced as the project develops.
 
@@ -68,4 +71,8 @@ python -m pytest tests/ -v
 
 **Early development — PDF ingestion, persistent SQLite storage, and document retrieval completed.**
 
-The application currently supports PDF validation, text extraction, chunking, persistent document storage, and metadata retrieval through REST API endpoints. Multilingual embeddings, semantic search, and RAG-based question answering are planned for upcoming development stages.
+The application currently supports PDF validation, text extraction, chunking, persistent document storage, and metadata retrieval through REST API endpoints. Integration of multilingual embeddings into the document pipeline, semantic search, and RAG-based question answering are planned for upcoming development stages.
+
+Initial multilingual embedding experiments have been completed successfully using a 384-dimensional sentence embedding model. Sentence-aware chunking has also been implemented and tested as an experimental alternative to word-based chunking.
+
+Embedding persistence, semantic search, and RAG-based question answering are not yet implemented.
