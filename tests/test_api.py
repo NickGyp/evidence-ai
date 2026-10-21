@@ -99,3 +99,41 @@ def test_document_storage(test_database):
     assert documents == 1
     assert chunks == data["total_chunks"]
     assert chunks >= 1
+
+
+def test_get_existing_document(test_database):
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Evidence AI retrieval test")
+
+    pdf_bytes = document.tobytes()
+    document.close()
+
+    upload_response = client.post(
+        "/documents/upload",
+        files={
+            "file": ("retrieval_test.pdf", pdf_bytes, "application/pdf")
+        }
+    )
+
+    assert upload_response.status_code == 200
+
+    document_id = upload_response.json()["document_id"]
+
+    response = client.get(f"/documents/{document_id}")
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["id"] == document_id
+    assert data["filename"] == "retrieval_test.pdf"
+    assert data["total_pages"] == 1
+    assert "created_at" in data
+
+
+def test_get_nonexistent_document():
+    response = client.get("/documents/nonexistent-document")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document not found"

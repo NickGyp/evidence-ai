@@ -2,7 +2,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from app.pdf_processor import extract_pdf_text
 import pymupdf
 from app.chunking import chunk_pages
-from app.database import init_db, save_document
+from app.database import init_db, save_document, get_document
 
 app = FastAPI(
     title = "Evidence AI",
@@ -67,3 +67,19 @@ async def upload_document(
         "first_page_preview": pages[0]["text"][:300] if pages else "",
         "total_chunks": len(chunks)
     }
+
+
+@app.get("/documents/{document_id}")
+def retrieve_document(
+    document_id: str,
+    db_path = Depends(get_db_path)
+):
+    document = get_document(document_id, db_path)
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    return document

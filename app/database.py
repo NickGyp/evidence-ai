@@ -70,3 +70,22 @@ def save_document(filename: str, pages: list, chunks: list, db_path=None):
                 )
 
     return document_id
+
+
+def get_document(document_id: str, db_path=None):
+    with closing(get_connection(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        document = conn.execute(
+            """
+            SELECT id, filename, total_pages, created_at
+            FROM documents
+            WHERE id = ?
+            """,
+            (document_id,)
+        ).fetchone()
+
+        if document is None:
+            return None
+
+        return dict(document)

@@ -1,4 +1,3 @@
-
 # Evidence AI
 
 **An evidence-grounded document research assistant built with Python and FastAPI.**
@@ -15,10 +14,12 @@ The goal is to enable users to upload documents, ask questions in natural langua
 - Page-level metadata preservation
 - Word-based text chunking with configurable overlap
 - Interactive API documentation through Swagger UI
+- Persistent document and chunk storage using SQLite
+- Document retrieval by unique ID
+- Automated API tests using pytest and isolated test databases
 
 ## Planned Features
 
-- Document and chunk storage
 - Multilingual text embeddings
 - Semantic search and vector retrieval
 - LLM-powered question answering
@@ -28,7 +29,7 @@ The goal is to enable users to upload documents, ask questions in natural langua
 
 ## Tech Stack
 
-Python, FastAPI, PyMuPDF.
+Python, FastAPI, SQLite, PyMuPDF, pytest, HTTPX.
 
 Additional technologies will be introduced as the project develops.
 
@@ -48,15 +49,23 @@ python -m uvicorn app.main:app --reload
 
 Open http://127.0.0.1:8000/docs to explore the API.
 
+To install development dependencies and run the automated tests:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest tests/ -v
+```
+
 ## API Endpoints
 
-| Method | Endpoint              | Description                                       |
-| ------ | --------------------- | ------------------------------------------------- |
-| GET    | `/health`           | Check API availability                            |
-| POST   | `/documents/upload` | Validate a PDF, extract text, and generate chunks |
+| Method | Endpoint                     | Description                                |
+| ------ | ---------------------------- | ------------------------------------------ |
+| GET    | `/health`                  | Check API availability                     |
+| POST   | `/documents/upload`        | Upload, validate, process, and store a PDF |
+| GET    | `/documents/{document_id}` | Retrieve stored document metadata by ID    |
 
 ## Project Status
 
-**Early development — PDF ingestion prototype completed.**
+**Early development — PDF ingestion, persistent SQLite storage, and document retrieval completed.**
 
-The current application supports PDF parsing and text chunking. Embeddings, semantic retrieval, and RAG-based answering are not yet implemented.
+The application currently supports PDF validation, text extraction, chunking, persistent document storage, and metadata retrieval through REST API endpoints. Multilingual embeddings, semantic search, and RAG-based question answering are planned for upcoming development stages.
