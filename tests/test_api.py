@@ -137,3 +137,48 @@ def test_get_nonexistent_document():
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Document not found"
+
+
+def test_pdf_upload_uses_sentence_aware_chunking(test_database):
+    from contextlib import closing
+
+    # Two sentences: 80 words and 50 words.
+    first_sentence = " ".join(f"alpha{i}" for i in range(1, 81)) + "."
+    second_sentence = " ".join(f"beta{i}" for i in range(1, 51)) + "."
+    text = first_sentence + " " + second_sentence
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+
+    # Insert text with automatic line wrapping.
+    page.insert_textbox(
+        pymupdf.Rect(50, 50, 545, 792),
+        text,
+        fontsize=10
+    )
+
+    pdf_bytes = document.tobytes()
+    document.close()
+
+    response = client.post(
+        "/documents/upload",
+        files={
+            "file": ("sentences.pdf", pdf_bytes, "application/pdf")
+        }
+    )
+
+    assert response.status_code == 200
+
+    document_id = response.json()["document_id"]
+
+    with closing(get_connection(test_database)) as conn:
+        rows = conn.execute(
+            "SELECT text FROM chunks WHERE document_id = ? ORDER BY rowid",
+            (document_id,)
+        ).fetchall()
+
+    chunks = [row[0] for row in rows]
+
+    assert len(chunks) == 2
+    assert chunks[0] == first_sentence
+    assert chunks[1] == second_sentence

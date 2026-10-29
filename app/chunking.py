@@ -27,8 +27,15 @@ def chunk_text_by_sentences(
         words = sentence.split()
 
         if len(words) > chunk_size:
-            for start in range(0, len(words), chunk_size):
-                units.append(" ".join(words[start:start + chunk_size]))
+            step = chunk_size - overlap
+
+            for start in range(0, len(words), step):
+                unit = " ".join(words[start:start+chunk_size])
+                units.append(unit)
+
+                if start+chunk_size >= len(words):
+                    break
+
         else:
             units.append(sentence)
 
@@ -101,7 +108,7 @@ def chunk_pages(pages: list, filename: str):
     all_chunks = []
 
     for page in pages:
-        text_chunks = chunk_text(page["text"])
+        text_chunks = chunk_text_by_sentences(page["text"])
 
         for chunk in text_chunks:
             all_chunks.append({

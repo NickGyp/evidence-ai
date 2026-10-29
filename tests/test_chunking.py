@@ -60,7 +60,7 @@ def test_long_sentence_chunking():
 
     assert len(chunks) == 3
     assert all(len(chunk.split()) <= 100 for chunk in chunks)
-    assert sum(len(chunk.split()) for chunk in chunks) == 250
+    assert [len(chunk.split()) for chunk in chunks] == [100, 100, 90]
 
 
 from app.chunking import split_sentences
@@ -79,3 +79,40 @@ def test_greek_sentence_splitting():
     assert sentences[0] == "Η τεχνητή νοημοσύνη εξελίσσεται."
     assert sentences[1] == "Μπορεί να κατανοεί ελληνικά κείμενα;"
     assert sentences[2] == "Ναι, αλλά χρειάζεται αξιολόγηση!"
+
+
+def test_long_sentence_preserves_overlap():
+    text = " ".join(f"word{i}" for i in range(1, 121))
+
+    chunks = chunk_text_by_sentences(
+        text,
+        chunk_size=100,
+        overlap=20
+    )
+
+    assert len(chunks) == 2
+    assert len(chunks[0].split()) == 100
+    assert len(chunks[1].split()) == 40
+
+    assert chunks[0].split()[-20:] == chunks[1].split()[:20]
+    assert chunks[1].split()[-1] == "word120"
+
+
+def test_long_sentence_followed_by_short_sentence():
+    text = (
+        " ".join(f"word{i}" for i in range(1, 121))
+        + ". This is the final sentence."
+    )
+
+    chunks = chunk_text_by_sentences(
+        text,
+        chunk_size=100,
+        overlap=20
+    )
+
+    assert len(chunks) == 2
+    assert len(chunks[0].split()) == 100
+    assert len(chunks[1].split()) == 45
+
+    assert chunks[0].split()[-20:] == chunks[1].split()[:20]
+    assert chunks[1].endswith("This is the final sentence.")
