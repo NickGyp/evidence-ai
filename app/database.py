@@ -37,6 +37,19 @@ def init_db(db_path=None):
             )
         """)
 
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                chunk_id TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                dimensions INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY (chunk_id, model_name),
+                FOREIGN KEY (chunk_id)
+                    REFERENCES chunks(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
         conn.commit()
 
 
