@@ -2,6 +2,7 @@ import sqlite3
 from pathlib import Path
 from contextlib import closing
 import uuid
+import numpy as np
 
 DB_PATH = Path(__file__).resolve().parent.parent / "evidence.db"
 
@@ -102,3 +103,131 @@ def get_document(document_id: str, db_path=None):
             return None
 
         return dict(document)
+
+
+def save_chunk_embedding(
+    chunk_id: str,
+    model_name: str,
+    vector: np.ndarray,
+    db_path=None
+):
+    vector = np.asarray(vector, dtype=np.float32)
+
+    if vector.ndim != 1 or vector.size == 0:
+        raise ValueError("Embedding must be a non-empty 1D vector")
+
+    dimensions = vector.size
+    vector_bytes = vector.tobytes()
+
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO chunk_embeddings
+                    (chunk_id, model_name, dimensions, vector)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chunk_id, model_name)
+                DO UPDATE SET
+                    dimensions = excluded.dimensions,
+                    vector = excluded.vector
+                """,
+                (chunk_id, model_name, dimensions, vector_bytes)
+            )
+
+
+def get_chunk_embedding(chunk_id: str, model_name: str, db_path=None):
+    with closing(get_connection(db_path)) as conn:
+        result = conn.execute(
+            """
+            SELECT dimensions, vector
+            FROM chunk_embeddings
+            WHERE chunk_id = ? AND model_name = ?
+            """,
+            (chunk_id, model_name)
+        ).fetchone()
+
+    if result is None:
+        return None
+
+    dimensions, vector_bytes = result
+
+    vector = np.frombuffer(vector_bytes, dtype=np.float32).copy()
+
+    if vector.size != dimensions:
+        raise ValueError("Stored embedding dimensions do not match")
+
+    return vector
+
+
+def get_document_chunks(document_id: str, db_path=None):
+    with closing(get_connection(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        rows = conn.execute(
+            """
+            SELECT id, document_id, page, text
+            FROM chunks
+            WHERE document_id = ?
+            ORDER BY rowid
+            """,
+            (document_id,)
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def save_chunk_embeddings_batch(
+    embeddings: list,
+    model_name: str,
+    db_path=None
+):
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            for chunk_id, vector in embeddings:
+                vector = np.asarray(vector, dtype=np.float32)
+
+                if vector.ndim != 1 or vector.size == 0:
+                    raise ValueError("Embedding must be a non-empty 1D vector")
+
+                conn.execute(
+                    """
+                    INSERT INTO chunk_embeddings
+                        (chunk_id, model_name, dimensions, vector)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(chunk_id, model_name)
+                    DO UPDATE SET
+                        dimensions = excluded.dimensions,
+                        vector = excluded.vector
+                    """,
+                    (
+                        chunk_id,
+                        model_name,
+                        vector.size,
+                        vector.tobytes()
+                    )
+                )
+
+
+def get_embeddings_for_search(model_name: str, db_path=None):
+    with closing(get_connection(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        rows = conn.execute(
+            """
+            SELECT
+                c.id AS chunk_id,
+                c.document_id,
+                d.filename,
+                c.page,
+                c.text,
+                e.dimensions,
+                e.vector
+            FROM chunk_embeddings AS e
+            JOIN chunks AS c ON e.chunk_id = c.id
+            JOIN documents AS d ON c.document_id = d.id
+            WHERE e.model_name = ?
+            """,
+            (model_name,)
+        ).fetchall()
+
+    return [dict(row) for row in rows]

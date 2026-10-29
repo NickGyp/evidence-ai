@@ -1,0 +1,97 @@
+import numpy as np
+import pytest
+from app.database import (
+    get_document_chunks,
+    get_chunk_embedding,
+    init_db,
+    save_document,
+)
+
+from app.document_embeddings import embed_document
+
+
+def test_embed_document(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [
+        {"page": 1, "text": "Artificial intelligence in healthcare."},
+        {"page": 2, "text": "Machine learning supports research."}
+    ]
+
+    chunks = [
+        {"filename": "test.pdf", "page": 1, "text": pages[0]["text"]},
+        {"filename": "test.pdf", "page": 2, "text": pages[1]["text"]}
+    ]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    def fake_embed_texts(texts):
+        assert texts == [chunk["text"] for chunk in chunks]
+
+        return np.array([
+            [0.1, 0.2, 0.3],
+            [0.4, 0.5, 0.6]
+        ], dtype=np.float32)
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    count = embed_document(document_id, test_db)
+
+    assert count == 2
+
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    expected_vectors = [
+        np.array([0.1, 0.2, 0.3], dtype=np.float32),
+        np.array([0.4, 0.5, 0.6], dtype=np.float32)
+    ]
+
+    for chunk, expected_vector in zip(stored_chunks, expected_vectors):
+        restored_vector = get_chunk_embedding(
+            chunk["id"],
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            test_db
+        )
+
+        np.testing.assert_array_equal(restored_vector, expected_vector)
+
+
+def test_embed_document_wrong_vector_count(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "First chunk. Second chunk."}]
+
+    chunks = [
+        {"filename": "test.pdf", "page": 1, "text": "First chunk."},
+        {"filename": "test.pdf", "page": 1, "text": "Second chunk."}
+    ]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    def fake_embed_texts(texts):
+        return np.array([[0.1, 0.2, 0.3]], dtype=np.float32)
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Number of embeddings does not match number of chunks"
+    ):
+        embed_document(document_id, test_db)
+
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    for chunk in stored_chunks:
+        assert get_chunk_embedding(
+            chunk["id"],
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            test_db
+        ) is None
