@@ -1,9 +1,15 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query, BackgroundTasks
 from app.pdf_processor import extract_pdf_text
 import pymupdf
 from app.chunking import chunk_pages
-from app.database import init_db, save_document, get_document
 from app.semantic_search import semantic_search
+from app.document_embeddings import embed_document
+from app.database import (
+    init_db,
+    save_document,
+    get_document,
+    update_document_embedding_status,
+)
 
 app = FastAPI(
     title = "Evidence AI",
@@ -22,6 +28,7 @@ def health_check():
 
 @app.post("/documents/upload")
 async def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db_path = Depends(get_db_path)
 ):
@@ -59,6 +66,19 @@ async def upload_document(
     chunks = chunk_pages(pages, file.filename)
     init_db(db_path)
     document_id = save_document(file.filename, pages, chunks, db_path)
+
+    if chunks:
+        background_tasks.add_task(
+            embed_document,
+            document_id,
+            db_path
+        )
+    else:
+        update_document_embedding_status(
+            document_id,
+            "failed",
+            db_path
+        )
 
     return {
         "document_id": document_id,

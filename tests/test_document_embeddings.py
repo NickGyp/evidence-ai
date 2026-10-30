@@ -3,11 +3,13 @@ import pytest
 from app.database import (
     get_document_chunks,
     get_chunk_embedding,
+    get_document,
     init_db,
     save_document,
 )
 
 from app.document_embeddings import embed_document
+from app.embeddings import MODEL_NAME
 
 
 def test_embed_document(tmp_path, monkeypatch):
@@ -93,5 +95,77 @@ def test_embed_document_wrong_vector_count(tmp_path, monkeypatch):
         assert get_chunk_embedding(
             chunk["id"],
             "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            test_db
+        ) is None
+
+
+def test_embed_document_updates_status_to_ready(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "AI in healthcare."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "AI in healthcare."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    assert get_document(document_id, test_db)["embedding_status"] == "pending"
+
+    def fake_embed_texts(texts):
+        assert texts == ["AI in healthcare."]
+
+        assert get_document(
+            document_id, test_db
+        )["embedding_status"] == "processing"
+
+        return np.array([[0.1, 0.2, 0.3]], dtype=np.float32)
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    count = embed_document(document_id, test_db)
+
+    assert count == 1
+    assert get_document(document_id, test_db)["embedding_status"] == "ready"
+
+
+def test_embed_document_updates_status_to_failed(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "AI in healthcare."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "AI in healthcare."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    def fake_embed_texts(texts):
+        assert get_document(document_id, test_db)["embedding_status"] == "processing"
+        raise RuntimeError("Embedding model failed")
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    with pytest.raises(RuntimeError, match="Embedding model failed"):
+        embed_document(document_id, test_db)
+
+    assert get_document(document_id, test_db)["embedding_status"] == "failed"
+
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    for chunk in stored_chunks:
+        assert get_chunk_embedding(
+            chunk["id"],
+            MODEL_NAME,
             test_db
         ) is None

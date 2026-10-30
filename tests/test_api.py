@@ -3,7 +3,7 @@ from app.main import app
 import pymupdf
 import pytest
 from app.main import get_db_path
-from app.database import get_connection, init_db
+from app.database import get_connection, init_db, get_document
 
 @pytest.fixture(autouse=True)
 def test_database(tmp_path):
@@ -16,6 +16,18 @@ def test_database(tmp_path):
     yield test_db
 
     app.dependency_overrides.pop(get_db_path, None)
+
+
+@pytest.fixture(autouse=True)
+def mock_background_embeddings(monkeypatch):
+    def fake_embed_document(document_id, db_path=None):
+        return 0
+
+    monkeypatch.setattr(
+        "app.main.embed_document",
+        fake_embed_document
+    )
+
 
 client = TestClient(app)
 
@@ -250,3 +262,67 @@ def test_search_empty_query():
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Query cannot be empty"
+
+
+def test_upload_triggers_background_embeddings(test_database, monkeypatch):
+    calls = []
+
+    def fake_embed_document(document_id, db_path=None):
+        calls.append((document_id, db_path))
+
+    monkeypatch.setattr(
+        "app.main.embed_document",
+        fake_embed_document
+    )
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Evidence AI background embedding test")
+
+    pdf_bytes = document.tobytes()
+    document.close()
+
+    response = client.post(
+        "/documents/upload",
+        files={
+            "file": ("background_test.pdf", pdf_bytes, "application/pdf")
+        }
+    )
+
+    assert response.status_code == 200
+
+    document_id = response.json()["document_id"]
+
+    assert len(calls) == 1
+    assert calls[0][0] == document_id
+    assert calls[0][1] == test_database
+
+
+def test_empty_pdf_has_failed_embedding_status(test_database):
+    from app.database import get_document
+
+    document = pymupdf.open()
+    document.new_page()
+
+    pdf_bytes = document.tobytes()
+    document.close()
+
+    response = client.post(
+        "/documents/upload",
+        files={
+            "file": ("empty.pdf", pdf_bytes, "application/pdf")
+        }
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_chunks"] == 0
+
+    stored_document = get_document(
+        data["document_id"],
+        test_database
+    )
+
+    assert stored_document["embedding_status"] == "failed"

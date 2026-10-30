@@ -26,6 +26,19 @@ def init_db(db_path=None):
             )
         """)
 
+        columns = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(documents)")
+        }
+
+        if "embedding_status" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE documents
+                ADD COLUMN embedding_status TEXT NOT NULL DEFAULT 'pending'
+                """
+            )
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chunks (
                 id TEXT PRIMARY KEY,
@@ -92,7 +105,7 @@ def get_document(document_id: str, db_path=None):
 
         document = conn.execute(
             """
-            SELECT id, filename, total_pages, created_at
+            SELECT id, filename, total_pages, created_at, embedding_status
             FROM documents
             WHERE id = ?
             """,
@@ -231,3 +244,57 @@ def get_embeddings_for_search(model_name: str, db_path=None):
         ).fetchall()
 
     return [dict(row) for row in rows]
+
+
+def mark_existing_embeddings_ready(model_name: str, db_path=None):
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            conn.execute(
+                """
+                UPDATE documents
+                SET embedding_status = 'ready'
+                WHERE embedding_status = 'pending'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM chunks AS c
+                      WHERE c.document_id = documents.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM chunks AS c
+                      WHERE c.document_id = documents.id
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM chunk_embeddings AS e
+                            WHERE e.chunk_id = c.id
+                              AND e.model_name = ?
+                        )
+                  )
+                """,
+                (model_name,)
+            )
+
+
+def update_document_embedding_status(
+    document_id: str,
+    status: str,
+    db_path=None
+):
+    allowed_statuses = {"pending", "processing", "ready", "failed"}
+
+    if status not in allowed_statuses:
+        raise ValueError("Invalid embedding status")
+
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET embedding_status = ?
+                WHERE id = ?
+                """,
+                (status, document_id)
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError("Document not found")

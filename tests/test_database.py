@@ -6,10 +6,13 @@ from app.database import (
     get_document_chunks,
     get_chunk_embedding,
     get_connection,
+    get_document,
     init_db,
     save_document,
     save_chunk_embedding,
     get_embeddings_for_search,
+    mark_existing_embeddings_ready,
+    update_document_embedding_status,
     save_chunk_embeddings_batch,
 )
 
@@ -268,3 +271,246 @@ def test_get_embeddings_for_search(tmp_path):
     np.testing.assert_array_equal(restored_vector, vector)
 
     assert get_embeddings_for_search("other-model", test_db) == []
+
+
+def test_document_has_processing_status(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    document_id = save_document(
+        "test.pdf",
+        pages,
+        chunks,
+        test_db
+    )
+
+    document = get_document(document_id, test_db)
+
+    assert document["embedding_status"] == "pending"
+
+
+def test_embedding_status_migration(tmp_path):
+    test_db = tmp_path / "old_evidence.db"
+
+    # Simulate an older database schema.
+    with sqlite3.connect(test_db) as conn:
+        conn.execute("""
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                total_pages INTEGER NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO documents (id, filename, total_pages)
+            VALUES (?, ?, ?)
+        """, ("old-document", "old.pdf", 5))
+
+    # Apply the new schema migration.
+    init_db(test_db)
+
+    # Verify that the existing document was preserved.
+    document = get_document("old-document", test_db)
+
+    assert document is not None
+    assert document["filename"] == "old.pdf"
+    assert document["total_pages"] == 5
+    assert document["embedding_status"] == "pending"
+
+    # Running the migration twice should also be safe.
+    init_db(test_db)
+    document = get_document("old-document", test_db)
+    assert document["embedding_status"] == "pending"
+
+
+def test_migration_preserves_existing_embeddings(tmp_path):
+    test_db = tmp_path / "old_evidence.db"
+
+    # Create the existing tables.
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Existing document."}]
+    chunks = [{
+        "filename": "old.pdf",
+        "page": 1,
+        "text": "Existing document."
+    }]
+
+    document_id = save_document("old.pdf", pages, chunks, test_db)
+    chunk_id = get_document_chunks(document_id, test_db)[0]["id"]
+
+    original_vector = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+    save_chunk_embedding(chunk_id, "test-model", original_vector, test_db)
+
+    # Simulate repeated initialization.
+    init_db(test_db)
+
+    restored_vector = get_chunk_embedding(chunk_id, "test-model", test_db)
+    np.testing.assert_array_equal(restored_vector, original_vector)
+
+
+def test_migration_with_existing_embeddings(tmp_path):
+    test_db = tmp_path / "old_evidence.db"
+
+    # Create an old database without embedding_status.
+    with sqlite3.connect(test_db) as conn:
+        conn.execute("""
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                total_pages INTEGER NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                text TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE chunk_embeddings (
+                chunk_id TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                dimensions INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY (chunk_id, model_name)
+            )
+        """)
+
+        conn.execute(
+            "INSERT INTO documents (id, filename, total_pages) VALUES (?, ?, ?)",
+            ("doc-1", "old.pdf", 1)
+        )
+
+        conn.execute(
+            "INSERT INTO chunks (id, document_id, page, text) VALUES (?, ?, ?, ?)",
+            ("chunk-1", "doc-1", 1, "Existing text.")
+        )
+
+        vector = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+
+        conn.execute(
+            """
+            INSERT INTO chunk_embeddings
+            (chunk_id, model_name, dimensions, vector)
+            VALUES (?, ?, ?, ?)
+            """,
+            ("chunk-1", "test-model", 3, vector.tobytes())
+        )
+
+    # Apply migration.
+    init_db(test_db)
+
+    document = get_document("doc-1", test_db)
+    restored = get_chunk_embedding("chunk-1", "test-model", test_db)
+
+    assert document["embedding_status"] == "pending"
+    np.testing.assert_array_equal(restored, vector)
+
+
+def test_mark_existing_embeddings_ready(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+
+    chunks = [
+        {"filename": "test.pdf", "page": 1, "text": "First chunk."},
+        {"filename": "test.pdf", "page": 1, "text": "Second chunk."}
+    ]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    vector = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+
+    # Only the first chunk has an embedding.
+    save_chunk_embedding(
+        stored_chunks[0]["id"],
+        "test-model",
+        vector,
+        test_db
+    )
+
+    mark_existing_embeddings_ready("test-model", test_db)
+
+    document = get_document(document_id, test_db)
+    assert document["embedding_status"] == "pending"
+
+    # Now both chunks have embeddings.
+    save_chunk_embedding(
+        stored_chunks[1]["id"],
+        "test-model",
+        vector,
+        test_db
+    )
+
+    mark_existing_embeddings_ready("test-model", test_db)
+
+    document = get_document(document_id, test_db)
+    assert document["embedding_status"] == "ready"
+
+
+def test_update_document_embedding_status(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    assert get_document(document_id, test_db)["embedding_status"] == "pending"
+
+    update_document_embedding_status(
+        document_id,
+        "processing",
+        test_db
+    )
+
+    assert get_document(document_id, test_db)["embedding_status"] == "processing"
+
+    update_document_embedding_status(
+        document_id,
+        "ready",
+        test_db
+    )
+
+    assert get_document(document_id, test_db)["embedding_status"] == "ready"
+
+
+def test_update_document_embedding_status_invalid(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    with pytest.raises(ValueError, match="Invalid embedding status"):
+        update_document_embedding_status(
+            "some-document-id",
+            "completed",
+            test_db
+        )
+
+    with pytest.raises(ValueError, match="Document not found"):
+        update_document_embedding_status(
+            "nonexistent-document",
+            "ready",
+            test_db
+        )
