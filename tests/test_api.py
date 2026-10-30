@@ -182,3 +182,71 @@ def test_pdf_upload_uses_sentence_aware_chunking(test_database):
     assert len(chunks) == 2
     assert chunks[0] == first_sentence
     assert chunks[1] == second_sentence
+
+
+def test_search_endpoint(test_database, monkeypatch):
+    import numpy as np
+    from app.database import (
+        save_document,
+        get_document_chunks,
+        save_chunk_embedding,
+    )
+    from app.embeddings import MODEL_NAME
+
+    pages = [{"page": 1, "text": "Artificial intelligence research."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Artificial intelligence research."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_database)
+    chunk_id = get_document_chunks(document_id, test_database)[0]["id"]
+
+    save_chunk_embedding(
+        chunk_id,
+        MODEL_NAME,
+        np.array([1.0, 0.0], dtype=np.float32),
+        test_database
+    )
+
+    monkeypatch.setattr(
+        "app.semantic_search.embed_text",
+        lambda query: np.array([1.0, 0.0], dtype=np.float32)
+    )
+
+    response = client.get(
+        "/search",
+        params={"query": "AI research", "top_k": 1}
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["query"] == "AI research"
+    assert data["total_results"] == 1
+    assert len(data["results"]) == 1
+    assert data["results"][0]["text"] == "Artificial intelligence research."
+    assert data["results"][0]["page"] == 1
+    assert data["results"][0]["document_id"] == document_id
+    assert np.isclose(data["results"][0]["score"], 1.0)
+
+
+def test_search_invalid_top_k():
+    response = client.get(
+        "/search",
+        params={"query": "AI research", "top_k": 0}
+    )
+
+    assert response.status_code == 422
+
+
+def test_search_empty_query():
+    response = client.get(
+        "/search",
+        params={"query": "   "}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Query cannot be empty"

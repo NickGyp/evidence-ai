@@ -1,8 +1,9 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
 from app.pdf_processor import extract_pdf_text
 import pymupdf
 from app.chunking import chunk_pages
 from app.database import init_db, save_document, get_document
+from app.semantic_search import semantic_search
 
 app = FastAPI(
     title = "Evidence AI",
@@ -83,3 +84,28 @@ def retrieve_document(
         )
 
     return document
+
+
+@app.get("/search")
+def search_documents(
+    query: str = Query(..., min_length=1),
+    top_k: int = Query(5, ge=1, le=20),
+    db_path = Depends(get_db_path)
+):
+    if not query.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Query cannot be empty"
+        )
+
+    results = semantic_search(
+        query=query,
+        top_k=top_k,
+        db_path=db_path
+    )
+
+    return {
+        "query": query,
+        "total_results": len(results),
+        "results": results
+    }
