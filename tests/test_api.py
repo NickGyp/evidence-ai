@@ -142,6 +142,8 @@ def test_get_existing_document(test_database):
     assert data["filename"] == "retrieval_test.pdf"
     assert data["total_pages"] == 1
     assert "created_at" in data
+    assert "embedding_started_at" in data
+    assert data["embedding_started_at"] is None
 
 
 def test_get_nonexistent_document():

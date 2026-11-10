@@ -7,6 +7,7 @@ from app.database import (
     get_chunk_embedding,
     get_connection,
     get_document,
+    get_documents_by_embedding_status,
     init_db,
     save_document,
     save_chunk_embedding,
@@ -514,3 +515,145 @@ def test_update_document_embedding_status_invalid(tmp_path):
             "ready",
             test_db
         )
+
+
+def test_get_documents_by_embedding_status(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    first_id = save_document("first.pdf", pages, chunks, test_db)
+    second_id = save_document("second.pdf", pages, chunks, test_db)
+
+    update_document_embedding_status(
+        first_id, "processing", test_db
+    )
+
+    processing_documents = get_documents_by_embedding_status(
+        "processing", test_db
+    )
+
+    assert len(processing_documents) == 1
+    assert processing_documents[0]["id"] == first_id
+    assert processing_documents[0]["embedding_status"] == "processing"
+
+    pending_documents = get_documents_by_embedding_status(
+        "pending", test_db
+    )
+
+    assert len(pending_documents) == 1
+    assert pending_documents[0]["id"] == second_id
+
+
+def test_embedding_started_at_exists(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    with closing(get_connection(test_db)) as conn:
+        columns = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(documents)")
+        }
+
+    assert "embedding_started_at" in columns
+
+
+def test_embedding_started_at_migration(tmp_path):
+    test_db = tmp_path / "old_evidence.db"
+
+    # Create an existing database with the previous schema.
+    with sqlite3.connect(test_db) as conn:
+        conn.execute("""
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                total_pages INTEGER NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                embedding_status TEXT NOT NULL DEFAULT 'pending'
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO documents
+                (id, filename, total_pages, embedding_status)
+            VALUES (?, ?, ?, ?)
+        """, ("existing-document", "old.pdf", 2, "ready"))
+
+    # Run migration.
+    init_db(test_db)
+
+    document = get_document("existing-document", test_db)
+
+    assert document is not None
+    assert document["filename"] == "old.pdf"
+    assert document["embedding_status"] == "ready"
+
+    with closing(get_connection(test_db)) as conn:
+        columns = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(documents)")
+        }
+
+        timestamp = conn.execute(
+            """
+            SELECT embedding_started_at
+            FROM documents
+            WHERE id = ?
+            """,
+            ("existing-document",)
+        ).fetchone()[0]
+
+    assert "embedding_started_at" in columns
+    assert timestamp is None
+
+    # Migration must be safe to run twice.
+    init_db(test_db)
+
+
+def test_embedding_started_at_lifecycle(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    def get_timestamp():
+        with closing(get_connection(test_db)) as conn:
+            return conn.execute(
+                """
+                SELECT embedding_started_at
+                FROM documents
+                WHERE id = ?
+                """,
+                (document_id,)
+            ).fetchone()[0]
+
+    # A new document has not started processing.
+    assert get_timestamp() is None
+
+    update_document_embedding_status(
+        document_id, "processing", test_db
+    )
+
+    started_at = get_timestamp()
+
+    assert started_at is not None
+    assert started_at.endswith("Z")
+
+    update_document_embedding_status(
+        document_id, "ready", test_db
+    )
+
+    assert get_timestamp() == started_at

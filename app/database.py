@@ -39,6 +39,14 @@ def init_db(db_path=None):
                 """
             )
 
+        if "embedding_started_at" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE documents
+                ADD COLUMN embedding_started_at TEXT
+                """
+            )
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chunks (
                 id TEXT PRIMARY KEY,
@@ -105,7 +113,13 @@ def get_document(document_id: str, db_path=None):
 
         document = conn.execute(
             """
-            SELECT id, filename, total_pages, created_at, embedding_status
+            SELECT
+                id,
+                filename,
+                total_pages,
+                created_at,
+                embedding_status,
+                embedding_started_at
             FROM documents
             WHERE id = ?
             """,
@@ -290,11 +304,41 @@ def update_document_embedding_status(
             cursor = conn.execute(
                 """
                 UPDATE documents
-                SET embedding_status = ?
+                SET embedding_status = ?,
+                    embedding_started_at = CASE
+                        WHEN ? = 'processing'
+                        THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                        ELSE embedding_started_at
+                    END
                 WHERE id = ?
                 """,
-                (status, document_id)
+                (status, status, document_id)
             )
 
             if cursor.rowcount == 0:
                 raise ValueError("Document not found")
+
+
+def get_documents_by_embedding_status(
+    status: str,
+    db_path=None
+):
+    allowed_statuses = {"pending", "processing", "ready", "failed"}
+
+    if status not in allowed_statuses:
+        raise ValueError("Invalid embedding status")
+
+    with closing(get_connection(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        rows = conn.execute(
+            """
+            SELECT id, filename, total_pages, created_at, embedding_status
+            FROM documents
+            WHERE embedding_status = ?
+            ORDER BY created_at, id
+            """,
+            (status,)
+        ).fetchall()
+
+    return [dict(row) for row in rows]
