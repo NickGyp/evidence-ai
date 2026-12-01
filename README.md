@@ -20,11 +20,11 @@ The goal is to enable users to upload documents, ask questions in natural langua
 - Experimental sentence-aware chunking with configurable overlap
 - Multilingual text embeddings using Sentence Transformers
 - Initial Greek-English semantic similarity experiments
+- Embedding generation and persistence for stored document chunks
+- Semantic search and vector retrieval
 
 ## Planned Features
 
-- Embedding generation and persistence for stored document chunks
-- Semantic search and vector retrieval
 - LLM-powered question answering
 - Source citations and retrieval evaluation
 - User-friendly frontend
@@ -61,18 +61,13 @@ python -m pytest tests/ -v
 
 ## API Endpoints
 
-| Method | Endpoint                     | Description                                |
-| ------ | ---------------------------- | ------------------------------------------ |
-| GET    | `/health`                  | Check API availability                     |
-| POST   | `/documents/upload`        | Upload, validate, process, and store a PDF |
-| GET    | `/documents/{document_id}` | Retrieve stored document metadata by ID    |
+| Method | Endpoint                     | Description                                   |
+| ------ | ---------------------------- | --------------------------------------------- |
+| GET    | `/health`                  | Check API availability                        |
+| POST   | `/documents/upload`        | Upload, validate, process, and store a PDF    |
+| GET    | `/documents/{document_id}` | Retrieve stored document metadata by ID       |
+| GET    | `/search`                  | Search document chunks by semantic similarity |
 
 ## Project Status
 
-**Early development — PDF ingestion, persistent SQLite storage, and document retrieval completed.**
-
-The application currently supports PDF validation, text extraction, chunking, persistent document storage, and metadata retrieval through REST API endpoints. Integration of multilingual embeddings into the document pipeline, semantic search, and RAG-based question answering are planned for upcoming development stages.
-
-Initial multilingual embedding experiments have been completed successfully using a 384-dimensional sentence embedding model. Sentence-aware chunking has also been implemented and tested as an experimental alternative to word-based chunking.
-
-Embedding persistence, semantic search, and RAG-based question answering are not yet implemented.
+**In active development.** Evidence AI supports PDF ingestion, sentence-aware chunking, SQLite storage, and semantic search over document chunks using multilingual embeddings. The FastAPI backend includes automated tests for API behavior. LLM-powered question answering, source citations in generated answers, and retrieval evaluation are planned.
