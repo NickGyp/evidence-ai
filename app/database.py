@@ -333,12 +333,42 @@ def get_documents_by_embedding_status(
 
         rows = conn.execute(
             """
-            SELECT id, filename, total_pages, created_at, embedding_status
+            SELECT id, filename, total_pages, created_at, embedding_status, embedding_started_at
             FROM documents
             WHERE embedding_status = ?
             ORDER BY created_at, id
             """,
             (status,)
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def get_stale_processing_documents(
+    older_than_minutes: int = 30,
+    db_path=None
+):
+    if older_than_minutes <= 0:
+        raise ValueError("older_than_minutes must be greater than zero")
+
+    with closing(get_connection(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        rows = conn.execute(
+            """
+            SELECT
+                id,
+                filename,
+                embedding_status,
+                embedding_started_at
+            FROM documents
+            WHERE embedding_status = 'processing'
+              AND embedding_started_at IS NOT NULL
+              AND julianday(embedding_started_at) <
+                  julianday('now') - (? / 1440.0)
+            ORDER BY embedding_started_at
+            """,
+            (older_than_minutes,)
         ).fetchall()
 
     return [dict(row) for row in rows]

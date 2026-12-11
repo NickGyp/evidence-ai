@@ -8,6 +8,7 @@ from app.database import (
     get_connection,
     get_document,
     get_documents_by_embedding_status,
+    get_stale_processing_documents,
     init_db,
     save_document,
     save_chunk_embedding,
@@ -542,6 +543,8 @@ def test_get_documents_by_embedding_status(tmp_path):
     assert len(processing_documents) == 1
     assert processing_documents[0]["id"] == first_id
     assert processing_documents[0]["embedding_status"] == "processing"
+    assert processing_documents[0]["embedding_started_at"] is not None
+    assert processing_documents[0]["embedding_started_at"].endswith("Z")
 
     pending_documents = get_documents_by_embedding_status(
         "pending", test_db
@@ -657,3 +660,48 @@ def test_embedding_started_at_lifecycle(tmp_path):
     )
 
     assert get_timestamp() == started_at
+
+
+def test_get_stale_processing_documents(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    old_id = save_document("old.pdf", pages, chunks, test_db)
+    recent_id = save_document("recent.pdf", pages, chunks, test_db)
+    pending_id = save_document("pending.pdf", pages, chunks, test_db)
+
+    update_document_embedding_status(old_id, "processing", test_db)
+    update_document_embedding_status(recent_id, "processing", test_db)
+
+    # Simulate an embedding task that started two hours ago.
+    with closing(get_connection(test_db)) as conn:
+        with conn:
+            conn.execute(
+                """
+                UPDATE documents
+                SET embedding_started_at =
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 minutes')
+                WHERE id = ?
+                """,
+                (old_id,)
+            )
+
+    stale_documents = get_stale_processing_documents(
+        older_than_minutes=30,
+        db_path=test_db
+    )
+
+    assert len(stale_documents) == 1
+    assert stale_documents[0]["id"] == old_id
+    assert stale_documents[0]["embedding_status"] == "processing"
+
+    # Recent processing and pending documents must not be included.
+    assert recent_id not in [doc["id"] for doc in stale_documents]
+    assert pending_id not in [doc["id"] for doc in stale_documents]
