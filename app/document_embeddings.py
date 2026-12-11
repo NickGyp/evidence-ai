@@ -1,8 +1,8 @@
 from app.database import (
     get_document_chunks,
-    save_chunk_embeddings_batch,
-    update_document_embedding_status,
     claim_document_for_embedding,
+    complete_document_embedding,
+    finish_document_embedding,
 )
 from app.embeddings import MODEL_NAME, embed_texts
 
@@ -13,9 +13,9 @@ def embed_document(document_id: str, db_path=None):
     if not chunks:
         return 0
 
-    claimed = claim_document_for_embedding(document_id, db_path)
+    token = claim_document_for_embedding(document_id, db_path)
 
-    if not claimed:
+    if token is None:
         return 0
 
     try:
@@ -32,20 +32,24 @@ def embed_document(document_id: str, db_path=None):
             for chunk, vector in zip(chunks, vectors)
         ]
 
-        save_chunk_embeddings_batch(
+        completed = complete_document_embedding(
+            document_id,
+            token,
             embeddings,
             MODEL_NAME,
             db_path
         )
 
+        if not completed:
+            return 0
+
     except Exception:
-        update_document_embedding_status(
-            document_id, "failed", db_path
+        finish_document_embedding(
+            document_id,
+            token,
+            "failed",
+            db_path
         )
         raise
-
-    update_document_embedding_status(
-        document_id, "ready", db_path
-    )
 
     return len(chunks)

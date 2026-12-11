@@ -38,6 +38,13 @@ def init_db(db_path=None):
                 ADD COLUMN embedding_status TEXT NOT NULL DEFAULT 'pending'
                 """
             )
+        if "embedding_claim_token" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE documents
+                ADD COLUMN embedding_claim_token TEXT
+                """
+            )
 
         if "embedding_started_at" not in columns:
             conn.execute(
@@ -374,7 +381,9 @@ def get_stale_processing_documents(
     return [dict(row) for row in rows]
 
 
-def claim_document_for_embedding(document_id: str, db_path=None) -> bool:
+def claim_document_for_embedding(document_id: str, db_path=None) -> str | None:
+    token = str(uuid.uuid4())
+
     with closing(get_connection(db_path)) as conn:
         with conn:
             cursor = conn.execute(
@@ -382,11 +391,100 @@ def claim_document_for_embedding(document_id: str, db_path=None) -> bool:
                 UPDATE documents
                 SET embedding_status = 'processing',
                     embedding_started_at =
-                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    embedding_claim_token = ?
                 WHERE id = ?
                   AND embedding_status = 'pending'
                 """,
-                (document_id,)
+                (token, document_id)
+            )
+
+            if cursor.rowcount == 1:
+                return token
+
+            return None
+
+
+def finish_document_embedding(
+    document_id: str,
+    token: str,
+    status: str,
+    db_path=None
+) -> bool:
+    if status not in {"ready", "failed"}:
+        raise ValueError("Invalid final embedding status")
+
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET embedding_status = ?,
+                    embedding_claim_token = NULL
+                WHERE id = ?
+                  AND embedding_status = 'processing'
+                  AND embedding_claim_token = ?
+                """,
+                (status, document_id, token)
             )
 
             return cursor.rowcount == 1
+
+
+def complete_document_embedding(
+    document_id: str,
+    token: str,
+    embeddings: list,
+    model_name: str,
+    db_path=None
+) -> bool:
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            # Check ownership while holding the SQLite write lock.
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET embedding_status = 'ready',
+                    embedding_claim_token = NULL
+                WHERE id = ?
+                  AND embedding_status = 'processing'
+                  AND embedding_claim_token = ?
+                """,
+                (document_id, token)
+            )
+
+            if cursor.rowcount == 0:
+                return False
+
+            for chunk_id, vector in embeddings:
+                vector = np.asarray(vector, dtype=np.float32)
+
+                if vector.ndim != 1 or vector.size == 0:
+                    raise ValueError("Embedding must be a non-empty 1D vector")
+
+                conn.execute(
+                    """
+                    INSERT INTO chunk_embeddings
+                        (chunk_id, model_name, dimensions, vector)
+                    SELECT c.id, ?, ?, ?
+                    FROM chunks AS c
+                    WHERE c.id = ?
+                      AND c.document_id = ?
+                    ON CONFLICT(chunk_id, model_name)
+                    DO UPDATE SET
+                        dimensions = excluded.dimensions,
+                        vector = excluded.vector
+                    """,
+                    (
+                        model_name,
+                        vector.size,
+                        vector.tobytes(),
+                        chunk_id,
+                        document_id
+                    )
+                )
+
+                if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise ValueError("Chunk does not belong to document")
+
+            return True
