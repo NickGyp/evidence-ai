@@ -16,6 +16,7 @@ from app.database import (
     mark_existing_embeddings_ready,
     update_document_embedding_status,
     save_chunk_embeddings_batch,
+    claim_document_for_embedding
 )
 
 def test_chunk_embeddings_table_exists(tmp_path):
@@ -705,3 +706,60 @@ def test_get_stale_processing_documents(tmp_path):
     # Recent processing and pending documents must not be included.
     assert recent_id not in [doc["id"] for doc in stale_documents]
     assert pending_id not in [doc["id"] for doc in stale_documents]
+
+
+def test_claim_document_for_embedding(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    # First attempt should succeed.
+    assert claim_document_for_embedding(document_id, test_db) is True
+
+    document = get_document(document_id, test_db)
+
+    assert document["embedding_status"] == "processing"
+    assert document["embedding_started_at"] is not None
+
+    started_at = document["embedding_started_at"]
+
+    # Second attempt should fail without changing the timestamp.
+    assert claim_document_for_embedding(document_id, test_db) is False
+
+    document = get_document(document_id, test_db)
+
+    assert document["embedding_status"] == "processing"
+    assert document["embedding_started_at"] == started_at
+
+
+def test_claim_ready_document_returns_false(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test document."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "Test document."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    update_document_embedding_status(
+        document_id, "ready", test_db
+    )
+
+    assert claim_document_for_embedding(document_id, test_db) is False
+
+    document = get_document(document_id, test_db)
+
+    assert document["embedding_status"] == "ready"
+    assert document["embedding_started_at"] is None

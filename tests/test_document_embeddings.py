@@ -6,6 +6,7 @@ from app.database import (
     get_document,
     init_db,
     save_document,
+    update_document_embedding_status,
 )
 
 from app.document_embeddings import embed_document
@@ -169,3 +170,73 @@ def test_embed_document_updates_status_to_failed(tmp_path, monkeypatch):
             MODEL_NAME,
             test_db
         ) is None
+
+
+def test_embed_document_skips_ready_document(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "AI in healthcare."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "AI in healthcare."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    update_document_embedding_status(
+        document_id, "ready", test_db
+    )
+
+    def fake_embed_texts(texts):
+        raise AssertionError("Embedding model should not be called")
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    result = embed_document(document_id, test_db)
+
+    assert result == 0
+    assert get_document(document_id, test_db)["embedding_status"] == "ready"
+
+
+def test_embed_document_skips_processing_document(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "AI in healthcare."}]
+    chunks = [{
+        "filename": "test.pdf",
+        "page": 1,
+        "text": "AI in healthcare."
+    }]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+
+    update_document_embedding_status(
+        document_id, "processing", test_db
+    )
+
+    started_at = get_document(
+        document_id, test_db
+    )["embedding_started_at"]
+
+    def fake_embed_texts(texts):
+        raise AssertionError("Embedding model should not be called")
+
+    monkeypatch.setattr(
+        "app.document_embeddings.embed_texts",
+        fake_embed_texts
+    )
+
+    result = embed_document(document_id, test_db)
+
+    assert result == 0
+
+    document = get_document(document_id, test_db)
+
+    assert document["embedding_status"] == "processing"
+    assert document["embedding_started_at"] == started_at

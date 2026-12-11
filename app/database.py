@@ -372,3 +372,21 @@ def get_stale_processing_documents(
         ).fetchall()
 
     return [dict(row) for row in rows]
+
+
+def claim_document_for_embedding(document_id: str, db_path=None) -> bool:
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET embedding_status = 'processing',
+                    embedding_started_at =
+                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ?
+                  AND embedding_status = 'pending'
+                """,
+                (document_id,)
+            )
+
+            return cursor.rowcount == 1

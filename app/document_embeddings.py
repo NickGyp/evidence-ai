@@ -2,6 +2,7 @@ from app.database import (
     get_document_chunks,
     save_chunk_embeddings_batch,
     update_document_embedding_status,
+    claim_document_for_embedding,
 )
 from app.embeddings import MODEL_NAME, embed_texts
 
@@ -12,9 +13,10 @@ def embed_document(document_id: str, db_path=None):
     if not chunks:
         return 0
 
-    update_document_embedding_status(
-        document_id, "processing", db_path
-    )
+    claimed = claim_document_for_embedding(document_id, db_path)
+
+    if not claimed:
+        return 0
 
     try:
         texts = [chunk["text"] for chunk in chunks]
