@@ -19,6 +19,7 @@ from app.database import (
     claim_document_for_embedding,
     finish_document_embedding,
     complete_document_embedding,
+    reclaim_stale_document_for_embedding,
 )
 
 def test_chunk_embeddings_table_exists(tmp_path):
@@ -1127,3 +1128,173 @@ def test_complete_embedding_rejects_chunk_from_another_document(tmp_path):
 
     assert get_chunk_embedding(first_chunk, "test-model", test_db) is None
     assert get_chunk_embedding(second_chunk, "test-model", test_db) is None
+
+
+
+def test_complete_embedding_rejects_missing_chunks(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Two chunks."}]
+    chunks = [
+        {"filename": "test.pdf", "page": 1, "text": "First chunk."},
+        {"filename": "test.pdf", "page": 1, "text": "Second chunk."}
+    ]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    token = claim_document_for_embedding(document_id, test_db)
+    vector = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+
+    with pytest.raises(ValueError, match="Missing embeddings"):
+        complete_document_embedding(
+            document_id,
+            token,
+            [(stored_chunks[0]["id"], vector)],
+            "test-model",
+            test_db
+        )
+
+    assert get_document(document_id, test_db)["embedding_status"] == "processing"
+
+    for chunk in stored_chunks:
+        assert get_chunk_embedding(
+            chunk["id"], "test-model", test_db
+        ) is None
+
+
+def test_complete_embedding_rejects_duplicate_chunks(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Two chunks."}]
+    chunks = [
+        {"filename": "test.pdf", "page": 1, "text": "First chunk."},
+        {"filename": "test.pdf", "page": 1, "text": "Second chunk."}
+    ]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+    stored_chunks = get_document_chunks(document_id, test_db)
+
+    token = claim_document_for_embedding(document_id, test_db)
+    vector = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+
+    duplicate_embeddings = [
+        (stored_chunks[0]["id"], vector),
+        (stored_chunks[0]["id"], vector)
+    ]
+
+    with pytest.raises(ValueError, match="Duplicate chunk IDs"):
+        complete_document_embedding(
+            document_id,
+            token,
+            duplicate_embeddings,
+            "test-model",
+            test_db
+        )
+
+    assert get_document(document_id, test_db)["embedding_status"] == "processing"
+
+    for chunk in stored_chunks:
+        assert get_chunk_embedding(
+            chunk["id"], "test-model", test_db
+        ) is None
+
+
+def test_complete_embedding_rejects_empty_document(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": ""}]
+    document_id = save_document("empty.pdf", pages, [], test_db)
+
+    token = claim_document_for_embedding(document_id, test_db)
+
+    with pytest.raises(ValueError, match="Document has no chunks"):
+        complete_document_embedding(
+            document_id,
+            token,
+            [],
+            "test-model",
+            test_db
+        )
+
+    assert get_document(document_id, test_db)["embedding_status"] == "processing"
+
+
+
+def test_reclaim_stale_document_rotates_token(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test."}]
+    chunks = [{"filename": "test.pdf", "page": 1, "text": "Test."}]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+    old_token = claim_document_for_embedding(document_id, test_db)
+
+    with closing(get_connection(test_db)) as conn:
+        with conn:
+            conn.execute(
+                """
+                UPDATE documents
+                SET embedding_started_at =
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 minutes')
+                WHERE id = ?
+                """,
+                (document_id,)
+            )
+
+    new_token = reclaim_stale_document_for_embedding(
+        document_id, 30, test_db
+    )
+
+    assert isinstance(new_token, str)
+    assert new_token != old_token
+
+    assert finish_document_embedding(
+        document_id, old_token, "failed", test_db
+    ) is False
+
+    assert get_document(document_id, test_db)["embedding_status"] == "processing"
+
+    assert finish_document_embedding(
+        document_id, new_token, "ready", test_db
+    ) is True
+
+
+def test_reclaim_recent_document_is_rejected(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    pages = [{"page": 1, "text": "Test."}]
+    chunks = [{"filename": "test.pdf", "page": 1, "text": "Test."}]
+
+    document_id = save_document("test.pdf", pages, chunks, test_db)
+    original_token = claim_document_for_embedding(document_id, test_db)
+
+    assert reclaim_stale_document_for_embedding(
+        document_id, 30, test_db
+    ) is None
+
+    with closing(get_connection(test_db)) as conn:
+        stored_token = conn.execute(
+            "SELECT embedding_claim_token FROM documents WHERE id = ?",
+            (document_id,)
+        ).fetchone()[0]
+
+    assert stored_token == original_token
+
+
+def test_reclaim_invalid_timeout(tmp_path):
+    test_db = tmp_path / "test_evidence.db"
+    init_db(test_db)
+
+    with pytest.raises(
+        ValueError,
+        match="older_than_minutes must be greater than zero"
+    ):
+        reclaim_stale_document_for_embedding(
+            "document-id", 0, test_db
+        )

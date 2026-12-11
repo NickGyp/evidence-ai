@@ -431,6 +431,7 @@ def finish_document_embedding(
             return cursor.rowcount == 1
 
 
+
 def complete_document_embedding(
     document_id: str,
     token: str,
@@ -440,7 +441,7 @@ def complete_document_embedding(
 ) -> bool:
     with closing(get_connection(db_path)) as conn:
         with conn:
-            # Check ownership while holding the SQLite write lock.
+            # Atomically verify ownership and acquire the write lock.
             cursor = conn.execute(
                 """
                 UPDATE documents
@@ -453,38 +454,89 @@ def complete_document_embedding(
                 (document_id, token)
             )
 
-            if cursor.rowcount == 0:
+            if cursor.rowcount != 1:
                 return False
+
+            # Find all chunks belonging to this document.
+            rows = conn.execute(
+                """
+                SELECT id
+                FROM chunks
+                WHERE document_id = ?
+                """,
+                (document_id,)
+            ).fetchall()
+
+            expected_ids = {row[0] for row in rows}
+            provided_ids = [chunk_id for chunk_id, _ in embeddings]
+
+            if not expected_ids:
+                raise ValueError("Document has no chunks")
+
+            if len(provided_ids) != len(set(provided_ids)):
+                raise ValueError("Duplicate chunk IDs")
+
+            if not set(provided_ids).issubset(expected_ids):
+                raise ValueError("Chunk does not belong to document")
+
+            if set(provided_ids) != expected_ids:
+                raise ValueError("Missing embeddings")
 
             for chunk_id, vector in embeddings:
                 vector = np.asarray(vector, dtype=np.float32)
 
                 if vector.ndim != 1 or vector.size == 0:
-                    raise ValueError("Embedding must be a non-empty 1D vector")
+                    raise ValueError(
+                        "Embedding must be a non-empty 1D vector"
+                    )
 
                 conn.execute(
                     """
                     INSERT INTO chunk_embeddings
                         (chunk_id, model_name, dimensions, vector)
-                    SELECT c.id, ?, ?, ?
-                    FROM chunks AS c
-                    WHERE c.id = ?
-                      AND c.document_id = ?
+                    VALUES (?, ?, ?, ?)
                     ON CONFLICT(chunk_id, model_name)
                     DO UPDATE SET
                         dimensions = excluded.dimensions,
                         vector = excluded.vector
                     """,
                     (
+                        chunk_id,
                         model_name,
                         vector.size,
-                        vector.tobytes(),
-                        chunk_id,
-                        document_id
+                        vector.tobytes()
                     )
                 )
 
-                if conn.execute("SELECT changes()").fetchone()[0] != 1:
-                    raise ValueError("Chunk does not belong to document")
-
             return True
+
+
+
+def reclaim_stale_document_for_embedding(
+    document_id: str,
+    older_than_minutes: int = 30,
+    db_path=None
+) -> str | None:
+    if older_than_minutes <= 0:
+        raise ValueError("older_than_minutes must be greater than zero")
+
+    new_token = str(uuid.uuid4())
+
+    with closing(get_connection(db_path)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET embedding_claim_token = ?,
+                    embedding_started_at =
+                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ?
+                  AND embedding_status = 'processing'
+                  AND embedding_started_at IS NOT NULL
+                  AND julianday(embedding_started_at) <
+                      julianday('now') - (? / 1440.0)
+                """,
+                (new_token, document_id, older_than_minutes)
+            )
+
+            return new_token if cursor.rowcount == 1 else None
